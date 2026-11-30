@@ -67,6 +67,15 @@ func (s *Server) authenticateClient(r *http.Request) (*Client, error) {
 	}
 
 	c := s.clientByID(clientID)
+	if c != nil && c.public {
+		// No secret to check: a public client is identified by its
+		// client_id, and its codes are protected by PKCE (enforced in /auth
+		// and when the code is redeemed). A secret it sends is not valid.
+		if clientSecret != "" {
+			return nil, fmt.Errorf("public client %q sent a client_secret", clientID)
+		}
+		return c, nil
+	}
 	if c == nil || subtle.ConstantTimeCompare([]byte(c.secret), []byte(clientSecret)) != 1 {
 		return nil, fmt.Errorf("invalid client credentials")
 	}

@@ -79,6 +79,27 @@ func (s *Server) openIDAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A public client has no secret, so PKCE is what makes a stolen code
+	// useless: it must send a code_challenge, and only S256 (the "plain"
+	// method gives no protection against an observer of the /auth request).
+	// It cannot hold refresh tokens either.
+	if conn.client.public {
+		if conn.codeChallenge == "" || conn.codeChallengeMethod != "S256" {
+			s.template(w, r, "error.html", map[string]string{
+				"errorType": "Bad request",
+				"error":     `This client must use PKCE: "code_challenge" with "code_challenge_method=S256"`,
+			})
+			return
+		}
+		if slices.Contains(conn.scopes, "offline_access") {
+			s.template(w, r, "error.html", map[string]string{
+				"errorType": "Bad request",
+				"error":     `Scope "offline_access" is not available to this client`,
+			})
+			return
+		}
+	}
+
 	// PKCE (RFC 7636) is optional: a client that does not send a
 	// code_challenge gets the flow as before. A client that does send one
 	// must use a method we support; the actual verifier is checked later,

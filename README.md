@@ -118,6 +118,27 @@ also the authorization `code`), kept in memory only:
   `invalid_grant` in all those cases, as RFC 6749 requires; with `SetDebug(true)`
   it logs the real reason.
 
+# Public clients (single-page apps)
+
+Code that runs in the browser cannot keep a `client_secret`. Register it with
+`Server.NewPublicClient(id)` instead of `NewClient`:
+
+```go
+spa := s.NewPublicClient("intranet")
+spa.AddAllowedRedirectURIs("https://intranet.example.com/login")
+```
+
+A public client has no secret: `/token` identifies it by `client_id` alone (it is
+`invalid_client` if it sends a `client_secret`), and what protects its authorization
+codes is PKCE (RFC 7636), which is mandatory for it:
+
+- `/auth` rejects a request without `code_challenge`, or whose `code_challenge_method`
+  is not `S256` (`plain` is not accepted).
+- `/token` checks the `code_verifier` as for any client that used PKCE.
+- The `offline_access` scope is rejected, so a public client gets no refresh tokens.
+
+The discovery document lists `none` among the `token_endpoint_auth_methods_supported`.
+
 # Reconfiguring a Server at runtime
 
 `Server.NewClient(id, secret)` and `Server.RemoveClient(id)` let a host

@@ -659,3 +659,128 @@ func TestSetDebugTogglesTemplateComment(t *testing.T) {
 		t.Error("expected no debug HTML comment after SetDebug(false)")
 	}
 }
+
+// newPublicTestServer returns a server like newTestServer, with an
+// additional public client "spa".
+func newPublicTestServer(t *testing.T) *Server {
+	t.Helper()
+	s := newTestServer(t)
+	s.NewPublicClient("spa").AddAllowedRedirectURIs("http://client.example.com/callback")
+	return s
+}
+
+func publicAuthValues(codeChallenge, method string) url.Values {
+	q := url.Values{
+		"client_id":     {"spa"},
+		"redirect_uri":  {"http://client.example.com/callback"},
+		"response_type": {"code"},
+		"scope":         {"openid"},
+	}
+	if codeChallenge != "" {
+		q.Set("code_challenge", codeChallenge)
+	}
+	if method != "" {
+		q.Set("code_challenge_method", method)
+	}
+	return q
+}
+
+// publicExchange redeems code as the public client "spa", with no secret.
+func publicExchange(t *testing.T, s *Server, code, verifier string, extra url.Values) (*http.Response, map[string]any) {
+	t.Helper()
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {"http://client.example.com/callback"},
+		"client_id":     {"spa"},
+		"code_verifier": {verifier},
+	}
+	for k, v := range extra {
+		form[k] = v
+	}
+	req := httptest.NewRequest(http.MethodPost, "/oidc/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("POST /token: invalid JSON response: %v (body=%s)", err, rec.Body.String())
+	}
+	return rec.Result(), body
+}
+
+func TestPublicClientFlowWithPKCE(t *testing.T) {
+	s := newPublicTestServer(t)
+	verifier := "a-very-random-verifier-that-is-at-least-43-characters-long"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	session := doAuth(t, s, publicAuthValues(challenge, "S256"))
+	loc, _ := url.Parse(login(t, s, session, "alice", "secret").Header.Get("Location"))
+	code := loc.Query().Get("code")
+
+	_, body := publicExchange(t, s, code, "wrong-"+verifier, nil)
+	if body["error"] != "invalid_grant" {
+		t.Fatalf("wrong verifier: body = %v, want invalid_grant", body)
+	}
+	// The failed attempt used up the code: start again for the good one.
+	session = doAuth(t, s, publicAuthValues(challenge, "S256"))
+	loc, _ = url.Parse(login(t, s, session, "alice", "secret").Header.Get("Location"))
+	resp, body := publicExchange(t, s, loc.Query().Get("code"), verifier, nil)
+	if resp.StatusCode != http.StatusOK || body["id_token"] == nil {
+		t.Fatalf("POST /token: status = %d, body = %v", resp.StatusCode, body)
+	}
+}
+
+func TestPublicClientRequiresS256PKCE(t *testing.T) {
+	s := newPublicTestServer(t)
+	for name, q := range map[string]url.Values{
+		"no PKCE":   publicAuthValues("", ""),
+		"plain":     publicAuthValues("abc", "plain"),
+		"no method": publicAuthValues("abc", ""),
+		"offline": func() url.Values {
+			q := publicAuthValues("abc", "S256")
+			q.Set("scope", "openid offline_access")
+			return q
+		}(),
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/oidc/auth?"+q.Encode(), nil)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if sessionRe.MatchString(rec.Body.String()) {
+			t.Errorf("%s: /auth started a login for a public client", name)
+		}
+	}
+}
+
+func TestPublicClientRejectsClientSecret(t *testing.T) {
+	s := newPublicTestServer(t)
+	verifier := "a-very-random-verifier-that-is-at-least-43-characters-long"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	session := doAuth(t, s, publicAuthValues(challenge, "S256"))
+	loc, _ := url.Parse(login(t, s, session, "alice", "secret").Header.Get("Location"))
+	_, body := publicExchange(t, s, loc.Query().Get("code"), verifier, url.Values{"client_secret": {"x"}})
+	if body["error"] != "invalid_client" {
+		t.Fatalf("body = %v, want invalid_client", body)
+	}
+}
+
+func TestConfidentialClientStillNeedsSecret(t *testing.T) {
+	s := newPublicTestServer(t)
+	session := startAuth(t, s, "openid")
+	loc, _ := url.Parse(login(t, s, session, "alice", "secret").Header.Get("Location"))
+	form := url.Values{
+		"grant_type":   {"authorization_code"},
+		"code":         {loc.Query().Get("code")},
+		"redirect_uri": {"http://client.example.com/callback"},
+		"client_id":    {"test-client"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/oidc/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "invalid_client") {
+		t.Fatalf("body = %s, want invalid_client", rec.Body.String())
+	}
+}

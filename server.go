@@ -51,6 +51,9 @@ var _webTemplates embed.FS
 type Client struct {
 	id     string
 	secret string
+	// public marks a client that cannot keep a secret (a single-page app
+	// or other browser-side code); see [Server.NewPublicClient].
+	public bool
 
 	// configMu guards the fields below. It exists because a Client
 	// returned by NewClient is already reachable through s.clients -- and
@@ -433,6 +436,26 @@ func (s *Server) NewClient(name, secret string) *Client {
 	defer s.Unlock()
 	s.removeClientLocked(name)
 	c := &Client{id: name, secret: secret}
+	s.clients = append(s.clients, c)
+	return c
+}
+
+// NewPublicClient registers a public client (RFC 6749 section 2.1): one
+// that cannot keep a secret, such as JavaScript running in the browser.
+// It has no client_secret: /token identifies it by client_id alone, so
+// what protects its authorization codes is PKCE (RFC 7636), which is
+// mandatory for it: /auth rejects a request without a code_challenge of
+// method "S256". Public clients cannot get refresh tokens (the
+// "offline_access" scope is rejected).
+//
+// Like [Server.NewClient], it atomically replaces any client already
+// registered under name, and the returned Client is configured with
+// [Client.AddAllowedRedirectURIs] and the other Client methods.
+func (s *Server) NewPublicClient(name string) *Client {
+	s.Lock()
+	defer s.Unlock()
+	s.removeClientLocked(name)
+	c := &Client{id: name, public: true}
 	s.clients = append(s.clients, c)
 	return c
 }
