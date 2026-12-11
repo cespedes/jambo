@@ -342,7 +342,7 @@ func (s *Server) signToken(clientID string, scopes []string, nonce string, resp 
 // this Server (an ID/access token or a Security Event Token), returning
 // its raw, still-JSON-encoded claims.
 func (s *Server) verifySignedToken(token string) ([]byte, error) {
-	parsed, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{jose.RS256})
+	parsed, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{jose.RS256})
 	if err != nil {
 		return nil, err
 	}

@@ -136,7 +136,7 @@ func ssfDo(t *testing.T, s *Server, method, path, accessToken string, body any) 
 // returns its decoded claims.
 func verifySET(t *testing.T, s *Server, compact string) map[string]any {
 	t.Helper()
-	parsed, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.RS256})
+	parsed, err := jose.ParseSignedCompact(compact, []jose.SignatureAlgorithm{jose.RS256})
 	if err != nil {
 		t.Fatalf("parsing SET: %v", err)
 	}
